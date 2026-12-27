@@ -84,8 +84,10 @@ jobs:
 
       - name: Build unsigned app
         working-directory: ./mobile/ios
+        # The native assets hook runs with a filtered environment that drops MISE_ENV, so mise shims fail there.
+        # mise exec puts the real tool directories ahead of the shims on PATH, as Immich's fastlane run does.
         run: |
-          xcodebuild \
+          mise exec -- xcodebuild \
             -workspace Runner.xcworkspace \
             -scheme Runner \
             -configuration Release \
