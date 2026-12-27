@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+# Immich's .miserc.toml defaults to the dev environment, whose config needs tools that CI does not install.
+env:
+  MISE_ENV: ci
+
 jobs:
   build:
     name: Build Immich with AirPlay patches
