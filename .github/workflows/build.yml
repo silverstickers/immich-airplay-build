@@ -102,14 +102,16 @@ jobs:
 
       - name: Package IPA
         run: |
-          app="$RUNNER_TEMP/Runner.xcarchive/Products/Applications/Runner.app"
+          app=$(find "$RUNNER_TEMP/Runner.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
+          test -n "$app"
           # The share and widget extensions need the App Group, which a free Apple ID cannot sign.
           rm -rf "$app/PlugIns"
           plutil -replace CFBundleDisplayName -string "Immich AirPlay" "$app/Info.plist"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
-          ditto "$app" "$RUNNER_TEMP/ipa/Payload/Runner.app"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/$(basename "$app")"
           cd "$RUNNER_TEMP/ipa"
           zip -qry "$RUNNER_TEMP/Immich-AirPlay.ipa" Payload
+          du -sh "$RUNNER_TEMP/Immich-AirPlay.ipa"
 
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
