@@ -71,6 +71,13 @@ jobs:
         working-directory: ./mobile
         run: flutter build ios --config-only --no-codesign
 
+      # Xcode build phases call mise outside the action's environment, so the trust has to be saved to disk.
+      - name: Trust mise configs
+        run: |
+          mise trust mise.toml
+          mise trust mobile/mise.toml
+          mise trust native/mise.toml
+
       - name: Build unsigned app
         working-directory: ./mobile/ios
         run: |
