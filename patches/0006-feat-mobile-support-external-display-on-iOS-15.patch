@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 06/12] feat(mobile): support external display on iOS 15
+
+---
+ mobile/ios/Runner/Info.plist | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/mobile/ios/Runner/Info.plist b/mobile/ios/Runner/Info.plist
+index 2000cce92..3b6ccac07 100644
+--- a/mobile/ios/Runner/Info.plist
++++ b/mobile/ios/Runner/Info.plist
+@@ -170,6 +170,17 @@
+             <string>Main</string>
+           </dict>
+         </array>
++        <key>UIWindowSceneSessionRoleExternalDisplay</key>
++        <array>
++          <dict>
++            <key>UISceneClassName</key>
++            <string>UIWindowScene</string>
++            <key>UISceneConfigurationName</key>
++            <string>external-display</string>
++            <key>UISceneDelegateClassName</key>
++            <string>$(PRODUCT_MODULE_NAME).ExternalDisplaySceneDelegate</string>
++          </dict>
++        </array>
+         <key>UIWindowSceneSessionRoleExternalDisplayNonInteractive</key>
+         <array>
+           <dict>

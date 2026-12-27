@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Tue, 1 Dec 2026 13:29:40 -0800
+Subject: [PATCH 01/12] feat(mobile): add AirPlay hint to cast dialog
+
+---
+ i18n/en.json                                  |  1 +
+ .../lib/widgets/asset_viewer/cast_dialog.dart | 10 +++++-
+ .../unit/presentation/cast_dialog_test.dart   | 35 +++++++++++++++++++
+ 3 files changed, 45 insertions(+), 1 deletion(-)
+ create mode 100644 mobile/test/unit/presentation/cast_dialog_test.dart
+
+diff --git a/i18n/en.json b/i18n/en.json
+index 06c1460f3..5a0f32530 100644
+--- a/i18n/en.json
++++ b/i18n/en.json
+@@ -732,6 +732,7 @@
+   "cannot_undo_this_action": "You cannot undo this action!",
+   "cannot_update_the_description": "Cannot update the description",
+   "cast": "Cast",
++  "cast_airplay_hint": "For AirPlay, turn on Screen Mirroring in Control Center",
+   "cast_description": "Configure available cast destinations",
+   "change": "Change",
+   "change_date": "Change date",
+diff --git a/mobile/lib/widgets/asset_viewer/cast_dialog.dart b/mobile/lib/widgets/asset_viewer/cast_dialog.dart
+index 70b1b3d3e..6055cdb94 100644
+--- a/mobile/lib/widgets/asset_viewer/cast_dialog.dart
++++ b/mobile/lib/widgets/asset_viewer/cast_dialog.dart
+@@ -3,6 +3,7 @@ import 'dart:async';
+ import 'package:flutter/material.dart';
+ import 'package:hooks_riverpod/hooks_riverpod.dart';
+ import 'package:immich_mobile/extensions/build_context_extensions.dart';
++import 'package:immich_mobile/extensions/platform_extensions.dart';
+ import 'package:immich_mobile/generated/translations.g.dart';
+ import 'package:immich_mobile/models/cast/cast_manager_state.dart';
+ import 'package:immich_mobile/providers/cast.provider.dart';
+@@ -23,7 +24,14 @@ class CastDialog extends ConsumerWidget {
+     }
+ 
+     return AlertDialog(
+-      title: Text(context.t.cast, style: const TextStyle(fontWeight: FontWeight.bold)),
++      title: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Text(context.t.cast, style: const TextStyle(fontWeight: FontWeight.bold)),
++          if (CurrentPlatform.isIOS) Text(context.t.cast_airplay_hint, style: context.textTheme.bodySmall),
++        ],
++      ),
+       content: SizedBox(
+         width: 250,
+         height: 250,
+diff --git a/mobile/test/unit/presentation/cast_dialog_test.dart b/mobile/test/unit/presentation/cast_dialog_test.dart
+new file mode 100644
+index 000000000..f23d2695d
+--- /dev/null
++++ b/mobile/test/unit/presentation/cast_dialog_test.dart
+@@ -0,0 +1,35 @@
++import 'package:flutter/foundation.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:immich_mobile/widgets/asset_viewer/cast_dialog.dart';
++import 'package:mocktail/mocktail.dart';
++
++import 'presentation_context.dart';
++
++void main() {
++  late PresentationContext context;
++
++  const airPlayHint = 'For AirPlay, turn on Screen Mirroring in Control Center';
++
++  setUp(() async {
++    context = await PresentationContext.create();
++    when(() => context.service.cast.getDevices()).thenAnswer((_) async => []);
++  });
++
++  tearDown(() async {
++    await context.dispose();
++  });
++
++  group('CastDialog', () {
++    testWidgets('explains how to start AirPlay on iOS', (tester) async {
++      await tester.pumpTestWidget(context, const CastDialog());
++
++      expect(find.text(airPlayHint), findsOneWidget);
++    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
++
++    testWidgets('omits the AirPlay hint on Android', (tester) async {
++      await tester.pumpTestWidget(context, const CastDialog());
++
++      expect(find.text(airPlayHint), findsNothing);
++    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
++  });
++}

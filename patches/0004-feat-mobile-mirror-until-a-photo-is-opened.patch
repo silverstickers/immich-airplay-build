@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 04/12] feat(mobile): mirror until a photo is opened
+
+---
+ mobile/ios/Runner/Core/ExternalDisplay.swift | 30 ++++++++++++++------
+ 1 file changed, 22 insertions(+), 8 deletions(-)
+
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+index 88eca69ed..32bb849b5 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplay.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -1,13 +1,9 @@
+-import Flutter
+ import UIKit
+ 
+ enum ExternalDisplay {
+   private static let currentAssetView = {
+     let currentAssetView = UIImageView()
+     currentAssetView.contentMode = .scaleAspectFit
+-    let logoKey = FlutterDartProject.lookupKey(forAsset: "assets/immich-logo.png")
+-    let logoPath = Bundle.main.path(forResource: logoKey, ofType: nil)
+-    currentAssetView.image = logoPath.flatMap(UIImage.init(contentsOfFile:))
+     return currentAssetView
+   }()
+ 
+@@ -17,21 +13,23 @@ enum ExternalDisplay {
+     return contentViewController
+   }()
+ 
++  private static var connectedScene: UIWindowScene?
+   private static var window: UIWindow?
++  private static var replacesMirror = false
+ 
+   static func sceneDidConnect(_ scene: UIWindowScene) {
+-    let contentWindow = UIWindow(windowScene: scene)
+-    contentWindow.rootViewController = contentViewController
+-    contentWindow.isHidden = false
+-    window = contentWindow
++    connectedScene = scene
++    showContentWindow()
+   }
+ 
+   static func sceneDidDisconnect() {
+     window = nil
++    connectedScene = nil
+   }
+ 
+   static func show(_ photo: UIImage) {
+     currentAssetView.image = photo
++    replaceMirrorWithContent()
+   }
+ 
+   private static func embed(_ subviews: [UIView], in containerView: UIView) {
+@@ -42,4 +40,20 @@ enum ExternalDisplay {
+       containerView.addSubview(subview)
+     }
+   }
++
++  private static func replaceMirrorWithContent() {
++    replacesMirror = true
++    showContentWindow()
++  }
++
++  private static func showContentWindow() {
++    guard replacesMirror, window == nil, let connectedScene else {
++      return
++    }
++
++    let contentWindow = UIWindow(windowScene: connectedScene)
++    contentWindow.rootViewController = contentViewController
++    contentWindow.isHidden = false
++    window = contentWindow
++  }
+ }

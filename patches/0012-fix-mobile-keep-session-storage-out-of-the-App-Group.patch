@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: local <local@localhost>
+Date: Sun, 27 Dec 2026 08:35:10 +0100
+Subject: [PATCH 12/12] fix(mobile): keep session storage out of the App Group
+ for sideloaded builds
+
+A build signed with a free Apple ID has no App Group entitlement, so the
+login cookies and server URLs stored in the group container would not
+persist. Store them in the app's own container instead. The share and
+widget extensions cannot read them there and are removed from this build.
+---
+ mobile/ios/Runner/Core/URLSessionManager.swift | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/mobile/ios/Runner/Core/URLSessionManager.swift b/mobile/ios/Runner/Core/URLSessionManager.swift
+index 14a7a1aa8..d9ca7cca4 100644
+--- a/mobile/ios/Runner/Core/URLSessionManager.swift
++++ b/mobile/ios/Runner/Core/URLSessionManager.swift
+@@ -29,7 +29,8 @@ enum AuthCookie: CaseIterable {
+ }
+ 
+ extension UserDefaults {
+-  static let group = UserDefaults(suiteName: APP_GROUP)!
++  // A free Apple ID cannot sign the App Group entitlement, so group-backed storage would not persist.
++  static let group = UserDefaults.standard
+ }
+ 
+ /// Manages a shared URLSession with SSL configuration support.
+@@ -55,7 +56,7 @@ class URLSessionManager: NSObject {
+     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+     return "immich-ios/\(version)"
+   }()
+-  static let cookieStorage = HTTPCookieStorage.sharedCookieStorage(forGroupContainerIdentifier: APP_GROUP)
++  static let cookieStorage = HTTPCookieStorage.shared
+   private static var serverUrls: [String] = []
+   private static var isSyncing = false
+   private static let cookieQueue = DispatchQueue(label: "CookieSync")

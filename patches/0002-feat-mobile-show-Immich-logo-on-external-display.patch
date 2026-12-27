@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:38 -0800
+Subject: [PATCH 02/12] feat(mobile): show Immich logo on external display
+
+---
+ mobile/ios/Runner/Core/ExternalDisplay.swift  | 41 +++++++++++++++++++
+ .../Core/ExternalDisplaySceneDelegate.swift   | 18 ++++++++
+ mobile/ios/Runner/Info.plist                  | 11 +++++
+ 3 files changed, 70 insertions(+)
+ create mode 100644 mobile/ios/Runner/Core/ExternalDisplay.swift
+ create mode 100644 mobile/ios/Runner/Core/ExternalDisplaySceneDelegate.swift
+
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+new file mode 100644
+index 000000000..3126faddb
+--- /dev/null
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -0,0 +1,41 @@
++import Flutter
++import UIKit
++
++enum ExternalDisplay {
++  private static let currentAssetView = {
++    let currentAssetView = UIImageView()
++    currentAssetView.contentMode = .scaleAspectFit
++    let logoKey = FlutterDartProject.lookupKey(forAsset: "assets/immich-logo.png")
++    let logoPath = Bundle.main.path(forResource: logoKey, ofType: nil)
++    currentAssetView.image = logoPath.flatMap(UIImage.init(contentsOfFile:))
++    return currentAssetView
++  }()
++
++  private static let contentViewController = {
++    let contentViewController = UIViewController()
++    embed([currentAssetView], in: contentViewController.view)
++    return contentViewController
++  }()
++
++  private static var window: UIWindow?
++
++  static func sceneDidConnect(_ scene: UIWindowScene) {
++    let contentWindow = UIWindow(windowScene: scene)
++    contentWindow.rootViewController = contentViewController
++    contentWindow.isHidden = false
++    window = contentWindow
++  }
++
++  static func sceneDidDisconnect() {
++    window = nil
++  }
++
++  private static func embed(_ subviews: [UIView], in containerView: UIView) {
++    for subview in subviews {
++      subview.frame = containerView.bounds
++      subview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++      subview.backgroundColor = .black
++      containerView.addSubview(subview)
++    }
++  }
++}
+diff --git a/mobile/ios/Runner/Core/ExternalDisplaySceneDelegate.swift b/mobile/ios/Runner/Core/ExternalDisplaySceneDelegate.swift
+new file mode 100644
+index 000000000..65a008f71
+--- /dev/null
++++ b/mobile/ios/Runner/Core/ExternalDisplaySceneDelegate.swift
+@@ -0,0 +1,18 @@
++import UIKit
++
++class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
++  func scene(
++    _ scene: UIScene,
++    willConnectTo session: UISceneSession,
++    options connectionOptions: UIScene.ConnectionOptions
++  ) {
++    guard let externalDisplayScene = scene as? UIWindowScene else {
++      return
++    }
++    ExternalDisplay.sceneDidConnect(externalDisplayScene)
++  }
++
++  func sceneDidDisconnect(_ scene: UIScene) {
++    ExternalDisplay.sceneDidDisconnect()
++  }
++}
+diff --git a/mobile/ios/Runner/Info.plist b/mobile/ios/Runner/Info.plist
+index 5657bbc7f..2000cce92 100644
+--- a/mobile/ios/Runner/Info.plist
++++ b/mobile/ios/Runner/Info.plist
+@@ -170,6 +170,17 @@
+             <string>Main</string>
+           </dict>
+         </array>
++        <key>UIWindowSceneSessionRoleExternalDisplayNonInteractive</key>
++        <array>
++          <dict>
++            <key>UISceneClassName</key>
++            <string>UIWindowScene</string>
++            <key>UISceneConfigurationName</key>
++            <string>external-display</string>
++            <key>UISceneDelegateClassName</key>
++            <string>$(PRODUCT_MODULE_NAME).ExternalDisplaySceneDelegate</string>
++          </dict>
++        </array>
+       </dict>
+     </dict>
+     <key>UIApplicationSupportsIndirectInputEvents</key>

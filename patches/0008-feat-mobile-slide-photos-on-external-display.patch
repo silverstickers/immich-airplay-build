@@ -1,0 +1,294 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 08/12] feat(mobile): slide photos on external display
+
+---
+ mobile/ios/Runner/Core/ExternalDisplay.swift  | 69 ++++++++++++++++---
+ .../Runner/Core/ExternalDisplayApiImpl.swift  | 28 +++++---
+ .../asset_viewer/asset_viewer.page.dart       | 28 +++++++-
+ .../asset_viewer/external_display_photo.dart  |  5 +-
+ mobile/pigeon/external_display_api.dart       |  4 +-
+ .../external_display_photo_test.dart          | 12 ++--
+ 6 files changed, 121 insertions(+), 25 deletions(-)
+
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+index 7addc42c0..1a31f4556 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplay.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -2,15 +2,20 @@ import AVFoundation
+ import UIKit
+ 
+ enum ExternalDisplay {
+-  private static let currentAssetView = {
+-    let currentAssetView = UIImageView()
+-    currentAssetView.contentMode = .scaleAspectFit
+-    return currentAssetView
++  private static let previousAssetView = buildAssetView()
++  private static let currentAssetView = buildAssetView()
++  private static let nextAssetView = buildAssetView()
++
++  private static let currentPageView = {
++    let currentPageView = UIView()
++    currentPageView.clipsToBounds = true
++    embed([currentAssetView], in: currentPageView)
++    return currentPageView
+   }()
+ 
+   private static let contentViewController = {
+     let contentViewController = UIViewController()
+-    embed([currentAssetView], in: contentViewController.view)
++    embed([previousAssetView, currentPageView, nextAssetView], in: contentViewController.view)
+     return contentViewController
+   }()
+ 
+@@ -18,6 +23,9 @@ enum ExternalDisplay {
+   private static var connectedScene: UIWindowScene?
+   private static var window: UIWindow?
+   private static var replacesMirror = false
++  private static var pagePhotoKeys: [String?] = [nil, nil, nil]
++  private static var photosKeptAcrossSwipes: [String: UIImage] = [:]
++  private static var pageOffset = 0.0
+ 
+   static func registerSceneAccessory(on rootViewController: UIViewController) {
+     guard #available(iOS 27.0, *),
+@@ -48,10 +56,29 @@ enum ExternalDisplay {
+     connectedScene = nil
+   }
+ 
+-  static func show(_ photo: UIImage) {
++  static func show(photoKeys: [String?]) -> Set<String> {
++    let photoKeysAlreadyOnPages = Set(pagePhotoKeys.compactMap { $0 })
++    let photoKeysToLoad = Set(photoKeys.compactMap { $0 }).subtracting(photoKeysAlreadyOnPages)
++    pagePhotoKeys = photoKeys
+     currentAssetView.transform = .identity
+-    currentAssetView.image = photo
+-    replaceMirrorWithContent()
++
++    photosKeptAcrossSwipes = photosKeptAcrossSwipes.filter { photoKeys.contains($0.key) }
++    showLoadedPhotos()
++    return photoKeysToLoad
++  }
++
++  static func show(_ photo: UIImage, forKey photoKey: String) {
++    guard pagePhotoKeys.contains(photoKey) else {
++      return
++    }
++
++    photosKeptAcrossSwipes[photoKey] = photo
++    showLoadedPhotos()
++  }
++
++  static func slidePages(pageOffset: Double) {
++    self.pageOffset = pageOffset
++    slidePages()
+   }
+ 
+   static func zoomCurrentAsset(zoom: Double, centerX: Double, centerY: Double) {
+@@ -71,6 +98,12 @@ enum ExternalDisplay {
+     }
+   }
+ 
++  private static func buildAssetView() -> UIImageView {
++    let assetView = UIImageView()
++    assetView.contentMode = .scaleAspectFit
++    return assetView
++  }
++
+   private static func embed(_ subviews: [UIView], in containerView: UIView) {
+     for subview in subviews {
+       subview.frame = containerView.bounds
+@@ -80,6 +113,24 @@ enum ExternalDisplay {
+     }
+   }
+ 
++  private static func showLoadedPhotos() {
++    let assetViews = [previousAssetView, currentAssetView, nextAssetView]
++    for (assetView, photoKey) in zip(assetViews, pagePhotoKeys) {
++      assetView.image = photoKey.flatMap { photosKeptAcrossSwipes[$0] }
++    }
++    if currentAssetView.image != nil {
++      replaceMirrorWithContent()
++    }
++  }
++
++  private static func slidePages() {
++    let pageWidth = contentViewController.view.bounds.width
++    let pageViews = [previousAssetView, currentPageView, nextAssetView]
++    for (pageNumber, pageView) in zip([-1.0, 0.0, 1.0], pageViews) {
++      pageView.transform = CGAffineTransform(translationX: (pageNumber - pageOffset) * pageWidth, y: 0)
++    }
++  }
++
+   private static func replaceMirrorWithContent() {
+     replacesMirror = true
+     if #available(iOS 27.0, *) {
+@@ -96,6 +147,8 @@ enum ExternalDisplay {
+     let contentWindow = UIWindow(windowScene: connectedScene)
+     contentWindow.rootViewController = contentViewController
+     contentWindow.isHidden = false
++    contentWindow.layoutIfNeeded()
+     window = contentWindow
++    slidePages()
+   }
+ }
+diff --git a/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift b/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift
+index c130796f5..58ae11f5e 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift
+@@ -11,21 +11,29 @@ class ExternalDisplayApiImpl: ExternalDisplayApi {
+     return localPhotoOptions
+   }()
+ 
+-  private var viewedPhotoKey: String?
+-
+-  func showPhoto(photo: ExternalDisplayPhoto) throws {
+-    let photoKey = Self.key(of: photo)
+-    viewedPhotoKey = photoKey
+-    load(photo) { [weak self] loadedPhoto in
+-      DispatchQueue.main.async {
+-        guard self?.viewedPhotoKey == photoKey else {
+-          return
++  func showPhotos(
++    previous: ExternalDisplayPhoto?,
++    current: ExternalDisplayPhoto?,
++    next: ExternalDisplayPhoto?
++  ) throws {
++    let photos = [previous, current, next]
++    let photoKeysToLoad = ExternalDisplay.show(photoKeys: photos.map { $0.flatMap(Self.key) })
++    for photo in photos.compactMap({ $0 }) {
++      guard let photoKey = Self.key(of: photo), photoKeysToLoad.contains(photoKey) else {
++        continue
++      }
++      load(photo) { loadedPhoto in
++        DispatchQueue.main.async {
++          ExternalDisplay.show(loadedPhoto, forKey: photoKey)
+         }
+-        ExternalDisplay.show(loadedPhoto)
+       }
+     }
+   }
+ 
++  func setPageOffset(pageOffset: Double) throws {
++    ExternalDisplay.slidePages(pageOffset: pageOffset)
++  }
++
+   func setZoom(zoom: Double, centerX: Double, centerY: Double) throws {
+     ExternalDisplay.zoomCurrentAsset(zoom: zoom, centerX: centerX, centerY: centerY)
+   }
+diff --git a/mobile/lib/presentation/widgets/asset_viewer/asset_viewer.page.dart b/mobile/lib/presentation/widgets/asset_viewer/asset_viewer.page.dart
+index ddc60d63e..6d4f338f1 100644
+--- a/mobile/lib/presentation/widgets/asset_viewer/asset_viewer.page.dart
++++ b/mobile/lib/presentation/widgets/asset_viewer/asset_viewer.page.dart
+@@ -91,6 +91,8 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
+   late final _preloader = AssetPreloader(timelineService: ref.read(timelineServiceProvider), mounted: () => mounted);
+ 
+   late int _currentPage = widget.initialIndex;
++  late int _externalDisplayPage = widget.initialIndex;
++  double? _pageOffsetSentToExternalDisplay;
+   late int _totalAssets = ref.read(timelineServiceProvider).totalAssets;
+ 
+   StreamSubscription? _reloadSubscription;
+@@ -120,6 +122,7 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
+     }
+ 
+     _reloadSubscription = EventStream.shared.listen(_onEvent);
++    _pageController.addListener(_sendPageOffsetToExternalDisplay);
+ 
+     WidgetsBinding.instance.addPostFrameCallback(_onAssetInit);
+ 
+@@ -204,7 +207,30 @@ class _AssetViewerState extends ConsumerState<AssetViewer> {
+     if (asset == null || !CurrentPlatform.isIOS) {
+       return;
+     }
+-    unawaited(ref.read(externalDisplayApiProvider).showPhoto(externalDisplayPhoto(asset)));
++    final timelineService = ref.read(timelineServiceProvider);
++    _externalDisplayPage = _currentPage;
++    unawaited(
++      ref
++          .read(externalDisplayApiProvider)
++          .showPhotos(
++            externalDisplayPhoto(timelineService.getAssetSafe(_currentPage - 1)),
++            externalDisplayPhoto(asset),
++            externalDisplayPhoto(timelineService.getAssetSafe(_currentPage + 1)),
++          ),
++    );
++    _sendPageOffsetToExternalDisplay();
++  }
++
++  void _sendPageOffsetToExternalDisplay() {
++    if (!CurrentPlatform.isIOS || !_pageController.hasClients) {
++      return;
++    }
++    final pageOffset = (_pageController.page ?? _externalDisplayPage.toDouble()) - _externalDisplayPage;
++    if (pageOffset == _pageOffsetSentToExternalDisplay) {
++      return;
++    }
++    _pageOffsetSentToExternalDisplay = pageOffset;
++    unawaited(ref.read(externalDisplayApiProvider).setPageOffset(pageOffset));
+   }
+ 
+   void _handleCasting() {
+diff --git a/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart b/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart
+index d87cd12f6..4f628462e 100644
+--- a/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart
++++ b/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart
+@@ -6,7 +6,10 @@ import 'package:immich_mobile/utils/image_url_builder.dart';
+ import 'package:immich_mobile/widgets/photo_view/photo_view.dart';
+ import 'package:openapi/api.dart' show AssetMediaSize;
+ 
+-ExternalDisplayPhoto externalDisplayPhoto(BaseAsset asset) {
++ExternalDisplayPhoto? externalDisplayPhoto(BaseAsset? asset) {
++  if (asset == null) {
++    return null;
++  }
+   final remoteId = asset.remoteId;
+   if (remoteId != null) {
+     return ExternalDisplayPhoto(remoteUrl: getThumbnailUrlForRemoteId(remoteId, type: AssetMediaSize.preview));
+diff --git a/mobile/pigeon/external_display_api.dart b/mobile/pigeon/external_display_api.dart
+index 9e169e7f5..8a59a79dd 100644
+--- a/mobile/pigeon/external_display_api.dart
++++ b/mobile/pigeon/external_display_api.dart
+@@ -18,7 +18,9 @@ class ExternalDisplayPhoto {
+ )
+ @HostApi()
+ abstract class ExternalDisplayApi {
+-  void showPhoto(ExternalDisplayPhoto photo);
++  void showPhotos(ExternalDisplayPhoto? previous, ExternalDisplayPhoto? current, ExternalDisplayPhoto? next);
++
++  void setPageOffset(double pageOffset);
+ 
+   void setZoom(double zoom, double centerX, double centerY);
+ }
+diff --git a/mobile/test/unit/presentation/external_display_photo_test.dart b/mobile/test/unit/presentation/external_display_photo_test.dart
+index 3f2c6fd04..7e2bd9f7e 100644
+--- a/mobile/test/unit/presentation/external_display_photo_test.dart
++++ b/mobile/test/unit/presentation/external_display_photo_test.dart
+@@ -28,10 +28,10 @@ void main() {
+       final photo = externalDisplayPhoto(uploadedAsset);
+ 
+       expect(
+-        photo.remoteUrl,
++        photo?.remoteUrl,
+         '${PresentationContext.serverEndpoint}/assets/${uploadedAsset.id}/thumbnail?size=preview&edited=true',
+       );
+-      expect(photo.localAssetId, isNull);
++      expect(photo?.localAssetId, isNull);
+     });
+ 
+     test('uses the device photo of an asset that is not uploaded', () {
+@@ -39,8 +39,12 @@ void main() {
+ 
+       final photo = externalDisplayPhoto(deviceOnlyAsset);
+ 
+-      expect(photo.localAssetId, deviceOnlyAsset.id);
+-      expect(photo.remoteUrl, isNull);
++      expect(photo?.localAssetId, deviceOnlyAsset.id);
++      expect(photo?.remoteUrl, isNull);
++    });
++
++    test('has no photo past either end of the timeline', () {
++      expect(externalDisplayPhoto(null), isNull);
+     });
+   });
+ 

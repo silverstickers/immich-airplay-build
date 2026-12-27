@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 05/12] feat(mobile): support external display on iOS 27
+
+---
+ mobile/ios/Runner/Core/ExternalDisplay.swift  | 23 +++++++++++++++++++
+ .../Runner/Core/ImmichViewController.swift    |  5 ++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+index 32bb849b5..0b8e6fd1a 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplay.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -13,10 +13,30 @@ enum ExternalDisplay {
+     return contentViewController
+   }()
+ 
++  private static var sceneAccessoryRegistration: Any?
+   private static var connectedScene: UIWindowScene?
+   private static var window: UIWindow?
+   private static var replacesMirror = false
+ 
++  static func registerSceneAccessory(on rootViewController: UIViewController) {
++    guard #available(iOS 27.0, *),
++      !ProcessInfo.processInfo.isiOSAppOnMac,
++      !ProcessInfo.processInfo.isiOSAppOnVision
++    else {
++      return
++    }
++
++    let sceneConfiguration = UISceneConfiguration(
++      name: "external-display",
++      sessionRole: .windowExternalDisplayNonInteractive
++    )
++    let registration = rootViewController.registerSceneAccessory(
++      .externalNonInteractive(sceneConfiguration: sceneConfiguration)
++    )
++    registration.isEnabled = false
++    sceneAccessoryRegistration = registration
++  }
++
+   static func sceneDidConnect(_ scene: UIWindowScene) {
+     connectedScene = scene
+     showContentWindow()
+@@ -43,6 +63,9 @@ enum ExternalDisplay {
+ 
+   private static func replaceMirrorWithContent() {
+     replacesMirror = true
++    if #available(iOS 27.0, *) {
++      (sceneAccessoryRegistration as? UISceneAccessoryRegistration)?.isEnabled = true
++    }
+     showContentWindow()
+   }
+ 
+diff --git a/mobile/ios/Runner/Core/ImmichViewController.swift b/mobile/ios/Runner/Core/ImmichViewController.swift
+index e83fabc8c..8521f9b50 100644
+--- a/mobile/ios/Runner/Core/ImmichViewController.swift
++++ b/mobile/ios/Runner/Core/ImmichViewController.swift
+@@ -6,6 +6,11 @@ class ImmichViewController: FlutterViewController {
+ 
+   private var lastOcclusions: [CGRect]?
+ 
++  override func viewDidLoad() {
++    super.viewDidLoad()
++    ExternalDisplay.registerSceneAccessory(on: self)
++  }
++
+   override func viewDidLayoutSubviews() {
+     super.viewDidLayoutSubviews()
+ 

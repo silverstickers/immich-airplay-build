@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 09/12] feat(mobile): play viewed video on external display
+
+---
+ mobile/ios/Runner/AppDelegate.swift          |  1 +
+ mobile/ios/Runner/Core/ExternalDisplay.swift | 64 ++++++++++++++++++++
+ mobile/pubspec.lock                          |  6 +-
+ mobile/pubspec.yaml                          |  4 +-
+ 4 files changed, 70 insertions(+), 5 deletions(-)
+
+diff --git a/mobile/ios/Runner/AppDelegate.swift b/mobile/ios/Runner/AppDelegate.swift
+index 0a9cf0355..4a4324d68 100644
+--- a/mobile/ios/Runner/AppDelegate.swift
++++ b/mobile/ios/Runner/AppDelegate.swift
+@@ -12,6 +12,7 @@ import native_video_player
+     }
+ 
+     SwiftNativeVideoPlayerPlugin.cookieStorage = URLSessionManager.cookieStorage
++    SwiftNativeVideoPlayerPlugin.onPlay = ExternalDisplay.showVideo(player:)
+     URLSessionManager.patchBackgroundDownloader()
+     BackgroundWorkerApiImpl.registerBackgroundWorkers()
+ 
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+index 1a31f4556..37e94f190 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplay.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -1,6 +1,12 @@
+ import AVFoundation
+ import UIKit
+ 
++private final class VideoView: UIView {
++  override class var layerClass: AnyClass { AVPlayerLayer.self }
++
++  var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
++}
++
+ enum ExternalDisplay {
+   private static let previousAssetView = buildAssetView()
+   private static let currentAssetView = buildAssetView()
+@@ -26,6 +32,10 @@ enum ExternalDisplay {
+   private static var pagePhotoKeys: [String?] = [nil, nil, nil]
+   private static var photosKeptAcrossSwipes: [String: UIImage] = [:]
+   private static var pageOffset = 0.0
++  private static var videoView: VideoView?
++  private static var formerVideoView: VideoView?
++  private static var videoReadinessObservation: NSKeyValueObservation?
++  private static var videoPagePhotoKey: String?
+ 
+   static func registerSceneAccessory(on rootViewController: UIViewController) {
+     guard #available(iOS 27.0, *),
+@@ -57,6 +67,9 @@ enum ExternalDisplay {
+   }
+ 
+   static func show(photoKeys: [String?]) -> Set<String> {
++    if photoKeys[1] != videoPagePhotoKey {
++      removeVideoView()
++    }
+     let photoKeysAlreadyOnPages = Set(pagePhotoKeys.compactMap { $0 })
+     let photoKeysToLoad = Set(photoKeys.compactMap { $0 }).subtracting(photoKeysAlreadyOnPages)
+     pagePhotoKeys = photoKeys
+@@ -81,6 +94,13 @@ enum ExternalDisplay {
+     slidePages()
+   }
+ 
++  static func showVideo(player: AVPlayer) {
++    guard videoView?.playerLayer.player !== player else {
++      return
++    }
++    addVideoView(for: player)
++  }
++
+   static func zoomCurrentAsset(zoom: Double, centerX: Double, centerY: Double) {
+     guard let fittedAssetSize else {
+       return
+@@ -93,6 +113,9 @@ enum ExternalDisplay {
+   }
+ 
+   private static var fittedAssetSize: CGSize? {
++    if let videoView {
++      return videoView.playerLayer.videoRect.size
++    }
+     return currentAssetView.image.map {
+       AVMakeRect(aspectRatio: $0.size, insideRect: currentAssetView.bounds).size
+     }
+@@ -131,6 +154,47 @@ enum ExternalDisplay {
+     }
+   }
+ 
++  private static func addVideoView(for player: AVPlayer) {
++    let newVideoView = VideoView()
++    embed([newVideoView], in: currentAssetView)
++    newVideoView.backgroundColor = .clear
++    newVideoView.playerLayer.player = player
++
++    formerVideoView?.removeFromSuperview()
++    formerVideoView = videoView
++    videoView = newVideoView
++    videoPagePhotoKey = pagePhotoKeys[1]
++    videoReadinessObservation = newVideoView.playerLayer.observe(
++      \.isReadyForDisplay,
++      options: [.initial]
++    ) { videoLayer, _ in
++      guard videoLayer.isReadyForDisplay else {
++        return
++      }
++      DispatchQueue.main.async {
++        guard videoView === newVideoView else {
++          return
++        }
++        newVideoView.backgroundColor = .black
++        removeFormerVideoView()
++      }
++    }
++    replaceMirrorWithContent()
++  }
++
++  private static func removeVideoView() {
++    removeFormerVideoView()
++    videoReadinessObservation = nil
++    videoView?.removeFromSuperview()
++    videoView = nil
++    videoPagePhotoKey = nil
++  }
++
++  private static func removeFormerVideoView() {
++    formerVideoView?.removeFromSuperview()
++    formerVideoView = nil
++  }
++
+   private static func replaceMirrorWithContent() {
+     replacesMirror = true
+     if #available(iOS 27.0, *) {
+diff --git a/mobile/pubspec.lock b/mobile/pubspec.lock
+index d3c8b3c60..a04d1ab0c 100644
+--- a/mobile/pubspec.lock
++++ b/mobile/pubspec.lock
+@@ -1151,9 +1151,9 @@ packages:
+     dependency: "direct main"
+     description:
+       path: "."
+-      ref: cdf621bdb7edaf996e118a58a48f6441187d79c6
+-      resolved-ref: cdf621bdb7edaf996e118a58a48f6441187d79c6
+-      url: "https://github.com/immich-app/native_video_player"
++      ref: 8691fb5fd6337f568e82c54137b38c201a04ff8e
++      resolved-ref: 8691fb5fd6337f568e82c54137b38c201a04ff8e
++      url: "https://github.com/sifferman/native_video_player"
+     source: git
+     version: "1.3.1"
+   network_info_plus:
+diff --git a/mobile/pubspec.yaml b/mobile/pubspec.yaml
+index 3beb04198..da6dcf1c2 100644
+--- a/mobile/pubspec.yaml
++++ b/mobile/pubspec.yaml
+@@ -48,8 +48,8 @@ dependencies:
+   maplibre_gl: ^0.27.0
+   native_video_player:
+     git:
+-      url: https://github.com/immich-app/native_video_player
+-      ref: 'cdf621bdb7edaf996e118a58a48f6441187d79c6'
++      url: https://github.com/sifferman/native_video_player
++      ref: '8691fb5fd6337f568e82c54137b38c201a04ff8e'
+   network_info_plus: ^6.1.4
+   octo_image: ^2.1.0
+   openapi:

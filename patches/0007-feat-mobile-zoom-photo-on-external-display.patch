@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 07/12] feat(mobile): zoom photo on external display
+
+---
+ mobile/ios/Runner/Core/ExternalDisplay.swift  | 19 ++++++++
+ .../Runner/Core/ExternalDisplayApiImpl.swift  |  4 ++
+ .../asset_viewer/asset_page.widget.dart       | 30 +++++++++++++
+ .../asset_viewer/external_display_photo.dart  | 23 ++++++++++
+ mobile/pigeon/external_display_api.dart       |  2 +
+ .../external_display_photo_test.dart          | 44 +++++++++++++++++++
+ 6 files changed, 122 insertions(+)
+
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+index 0b8e6fd1a..7addc42c0 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplay.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -1,3 +1,4 @@
++import AVFoundation
+ import UIKit
+ 
+ enum ExternalDisplay {
+@@ -48,10 +49,28 @@ enum ExternalDisplay {
+   }
+ 
+   static func show(_ photo: UIImage) {
++    currentAssetView.transform = .identity
+     currentAssetView.image = photo
+     replaceMirrorWithContent()
+   }
+ 
++  static func zoomCurrentAsset(zoom: Double, centerX: Double, centerY: Double) {
++    guard let fittedAssetSize else {
++      return
++    }
++
++    currentAssetView.transform = CGAffineTransform(
++      translationX: (0.5 - centerX) * fittedAssetSize.width * zoom,
++      y: (0.5 - centerY) * fittedAssetSize.height * zoom
++    ).scaledBy(x: zoom, y: zoom)
++  }
++
++  private static var fittedAssetSize: CGSize? {
++    return currentAssetView.image.map {
++      AVMakeRect(aspectRatio: $0.size, insideRect: currentAssetView.bounds).size
++    }
++  }
++
+   private static func embed(_ subviews: [UIView], in containerView: UIView) {
+     for subview in subviews {
+       subview.frame = containerView.bounds
+diff --git a/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift b/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift
+index 20cad59f0..c130796f5 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplayApiImpl.swift
+@@ -26,6 +26,10 @@ class ExternalDisplayApiImpl: ExternalDisplayApi {
+     }
+   }
+ 
++  func setZoom(zoom: Double, centerX: Double, centerY: Double) throws {
++    ExternalDisplay.zoomCurrentAsset(zoom: zoom, centerX: centerX, centerY: centerY)
++  }
++
+   private static func key(of photo: ExternalDisplayPhoto) -> String? {
+     photo.remoteUrl ?? photo.localAssetId
+   }
+diff --git a/mobile/lib/presentation/widgets/asset_viewer/asset_page.widget.dart b/mobile/lib/presentation/widgets/asset_viewer/asset_page.widget.dart
+index 74927dad2..2b5216c46 100644
+--- a/mobile/lib/presentation/widgets/asset_viewer/asset_page.widget.dart
++++ b/mobile/lib/presentation/widgets/asset_viewer/asset_page.widget.dart
+@@ -10,10 +10,12 @@ import 'package:immich_mobile/domain/models/events.model.dart';
+ import 'package:immich_mobile/domain/services/timeline.service.dart';
+ import 'package:immich_mobile/domain/utils/event_stream.dart';
+ import 'package:immich_mobile/extensions/build_context_extensions.dart';
++import 'package:immich_mobile/extensions/platform_extensions.dart';
+ import 'package:immich_mobile/extensions/scroll_extensions.dart';
+ import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_details.widget.dart';
+ import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_stack.provider.dart';
+ import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_stack.widget.dart';
++import 'package:immich_mobile/presentation/widgets/asset_viewer/external_display_photo.dart';
+ import 'package:immich_mobile/presentation/widgets/asset_viewer/ocr_overlay.widget.dart';
+ import 'package:immich_mobile/presentation/widgets/asset_viewer/video_viewer.widget.dart';
+ import 'package:immich_mobile/presentation/widgets/images/image_provider.dart';
+@@ -21,6 +23,7 @@ import 'package:immich_mobile/presentation/widgets/images/progressive_image.widg
+ import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
+ import 'package:immich_mobile/providers/asset_viewer/asset_viewer.provider.dart';
+ import 'package:immich_mobile/providers/asset_viewer/is_motion_video_playing.provider.dart';
++import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
+ import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
+ import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
+ import 'package:immich_mobile/providers/view_intent/view_intent_file_path.provider.dart';
+@@ -43,6 +46,8 @@ class AssetPage extends ConsumerStatefulWidget {
+ class _AssetPageState extends ConsumerState<AssetPage> {
+   PhotoViewControllerBase? _viewController;
+   StreamSubscription? _scaleBoundarySub;
++  StreamSubscription? _externalDisplayZoomSub;
++  ExternalDisplayZoom _zoomSentToExternalDisplay = unzoomed;
+   StreamSubscription? _eventSubscription;
+ 
+   AssetViewerStateNotifier get _viewer => ref.read(assetViewerProvider.notifier);
+@@ -94,6 +99,7 @@ class _AssetPageState extends ConsumerState<AssetPage> {
+   void dispose() {
+     _scrollController.dispose();
+     unawaited(_scaleBoundarySub?.cancel());
++    unawaited(_externalDisplayZoomSub?.cancel());
+     unawaited(_eventSubscription?.cancel());
+     super.dispose();
+   }
+@@ -346,7 +352,31 @@ class _AssetPageState extends ConsumerState<AssetPage> {
+     return math.min(maxWidth / r, maxHeight);
+   }
+ 
++  void _listenForExternalDisplayZoom(PhotoViewControllerBase controller) {
++    if (!CurrentPlatform.isIOS || (controller == _viewController && _externalDisplayZoomSub != null)) {
++      return;
++    }
++    unawaited(_externalDisplayZoomSub?.cancel());
++    _externalDisplayZoomSub = controller.outputStateStream.listen((viewerState) {
++      final scaleBoundaries = controller.scaleBoundaries;
++      if (scaleBoundaries == null) {
++        return;
++      }
++      final zoom = externalDisplayZoom(
++        viewerState,
++        fittedScale: scaleBoundaries.initialScale,
++        photoSize: scaleBoundaries.childSize,
++      );
++      if (zoom == _zoomSentToExternalDisplay) {
++        return;
++      }
++      _zoomSentToExternalDisplay = zoom;
++      unawaited(ref.read(externalDisplayApiProvider).setZoom(zoom.zoom, zoom.centerX, zoom.centerY));
++    });
++  }
++
+   void _onPageBuild(PhotoViewControllerBase controller) {
++    _listenForExternalDisplayZoom(controller);
+     _viewController = controller;
+     _listenForScaleBoundaries(controller);
+   }
+diff --git a/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart b/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart
+index 9886c209f..d87cd12f6 100644
+--- a/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart
++++ b/mobile/lib/presentation/widgets/asset_viewer/external_display_photo.dart
+@@ -1,6 +1,9 @@
++import 'dart:ui';
++
+ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+ import 'package:immich_mobile/platform/external_display_api.g.dart';
+ import 'package:immich_mobile/utils/image_url_builder.dart';
++import 'package:immich_mobile/widgets/photo_view/photo_view.dart';
+ import 'package:openapi/api.dart' show AssetMediaSize;
+ 
+ ExternalDisplayPhoto externalDisplayPhoto(BaseAsset asset) {
+@@ -10,3 +13,23 @@ ExternalDisplayPhoto externalDisplayPhoto(BaseAsset asset) {
+   }
+   return ExternalDisplayPhoto(localAssetId: asset.localId);
+ }
++
++typedef ExternalDisplayZoom = ({double zoom, double centerX, double centerY});
++
++const ExternalDisplayZoom unzoomed = (zoom: 1, centerX: 0.5, centerY: 0.5);
++
++ExternalDisplayZoom externalDisplayZoom(
++  PhotoViewControllerValue viewerState, {
++  required double fittedScale,
++  required Size photoSize,
++}) {
++  final scale = viewerState.scale ?? fittedScale;
++  if (scale <= fittedScale) {
++    return unzoomed;
++  }
++  return (
++    zoom: scale / fittedScale,
++    centerX: (0.5 - viewerState.position.dx / (scale * photoSize.width)).clamp(0.0, 1.0),
++    centerY: (0.5 - viewerState.position.dy / (scale * photoSize.height)).clamp(0.0, 1.0),
++  );
++}
+diff --git a/mobile/pigeon/external_display_api.dart b/mobile/pigeon/external_display_api.dart
+index b05776fcc..9e169e7f5 100644
+--- a/mobile/pigeon/external_display_api.dart
++++ b/mobile/pigeon/external_display_api.dart
+@@ -19,4 +19,6 @@ class ExternalDisplayPhoto {
+ @HostApi()
+ abstract class ExternalDisplayApi {
+   void showPhoto(ExternalDisplayPhoto photo);
++
++  void setZoom(double zoom, double centerX, double centerY);
+ }
+diff --git a/mobile/test/unit/presentation/external_display_photo_test.dart b/mobile/test/unit/presentation/external_display_photo_test.dart
+index 649314f3b..3f2c6fd04 100644
+--- a/mobile/test/unit/presentation/external_display_photo_test.dart
++++ b/mobile/test/unit/presentation/external_display_photo_test.dart
+@@ -1,5 +1,8 @@
++import 'dart:ui';
++
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:immich_mobile/presentation/widgets/asset_viewer/external_display_photo.dart';
++import 'package:immich_mobile/widgets/photo_view/photo_view.dart';
+ 
+ import '../factories/local_asset_factory.dart';
+ import '../factories/remote_asset_factory.dart';
+@@ -40,4 +43,45 @@ void main() {
+       expect(photo.remoteUrl, isNull);
+     });
+   });
++
++  group('externalDisplayZoom', () {
++    const photoSize = Size(4000, 3000);
++    const fittedScale = 0.1;
++
++    PhotoViewControllerValue viewerState({required double? scale, Offset position = Offset.zero}) =>
++        PhotoViewControllerValue(position: position, scale: scale, rotation: 0, rotationFocusPoint: null);
++
++    ExternalDisplayZoom zoomFor(PhotoViewControllerValue state) =>
++        externalDisplayZoom(state, fittedScale: fittedScale, photoSize: photoSize);
++
++    test('shows the whole photo before the viewer reports a scale', () {
++      expect(zoomFor(viewerState(scale: null)), unzoomed);
++    });
++
++    test('shows the whole photo while a dismiss drag shrinks it', () {
++      expect(zoomFor(viewerState(scale: 0.05, position: const Offset(0, 120))), unzoomed);
++    });
++
++    test('zooms by the ratio to the fitted scale', () {
++      final zoomed = zoomFor(viewerState(scale: 0.3));
++
++      expect(zoomed.zoom, closeTo(3, 1e-9));
++      expect(zoomed.centerX, 0.5);
++      expect(zoomed.centerY, 0.5);
++    });
++
++    test('centers on the photo point under the middle of the phone screen', () {
++      final panned = zoomFor(viewerState(scale: 0.2, position: const Offset(-200, 150)));
++
++      expect(panned.centerX, closeTo(0.75, 1e-9));
++      expect(panned.centerY, closeTo(0.25, 1e-9));
++    });
++
++    test('keeps the center inside the photo', () {
++      final overscrolled = zoomFor(viewerState(scale: 0.2, position: const Offset(900, -900)));
++
++      expect(overscrolled.centerX, 0);
++      expect(overscrolled.centerY, 1);
++    });
++  });
+ }

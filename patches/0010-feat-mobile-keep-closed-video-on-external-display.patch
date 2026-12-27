@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ethan Sifferman <ethan@sifferman.dev>
+Date: Thu, 3 Dec 2026 12:55:39 -0800
+Subject: [PATCH 10/12] feat(mobile): keep closed video on external display
+
+---
+ mobile/ios/Runner/AppDelegate.swift          |  1 +
+ mobile/ios/Runner/Core/ExternalDisplay.swift | 16 ++++++++++++++++
+ mobile/pubspec.lock                          |  4 ++--
+ mobile/pubspec.yaml                          |  2 +-
+ 4 files changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/mobile/ios/Runner/AppDelegate.swift b/mobile/ios/Runner/AppDelegate.swift
+index 4a4324d68..84271e5e3 100644
+--- a/mobile/ios/Runner/AppDelegate.swift
++++ b/mobile/ios/Runner/AppDelegate.swift
+@@ -13,6 +13,7 @@ import native_video_player
+ 
+     SwiftNativeVideoPlayerPlugin.cookieStorage = URLSessionManager.cookieStorage
+     SwiftNativeVideoPlayerPlugin.onPlay = ExternalDisplay.showVideo(player:)
++    SwiftNativeVideoPlayerPlugin.keepsPlayingAfterClose = ExternalDisplay.keepPlaying(closedPlayer:)
+     URLSessionManager.patchBackgroundDownloader()
+     BackgroundWorkerApiImpl.registerBackgroundWorkers()
+ 
+diff --git a/mobile/ios/Runner/Core/ExternalDisplay.swift b/mobile/ios/Runner/Core/ExternalDisplay.swift
+index 37e94f190..9442ed438 100644
+--- a/mobile/ios/Runner/Core/ExternalDisplay.swift
++++ b/mobile/ios/Runner/Core/ExternalDisplay.swift
+@@ -36,6 +36,7 @@ enum ExternalDisplay {
+   private static var formerVideoView: VideoView?
+   private static var videoReadinessObservation: NSKeyValueObservation?
+   private static var videoPagePhotoKey: String?
++  private static var keptPlayer: AVPlayer?
+ 
+   static func registerSceneAccessory(on rootViewController: UIViewController) {
+     guard #available(iOS 27.0, *),
+@@ -64,6 +65,9 @@ enum ExternalDisplay {
+   static func sceneDidDisconnect() {
+     window = nil
+     connectedScene = nil
++    if keptPlayer != nil {
++      removeVideoView()
++    }
+   }
+ 
+   static func show(photoKeys: [String?]) -> Set<String> {
+@@ -101,6 +105,15 @@ enum ExternalDisplay {
+     addVideoView(for: player)
+   }
+ 
++  static func keepPlaying(closedPlayer: AVPlayer) -> Bool {
++    guard window != nil, videoView?.playerLayer.player === closedPlayer else {
++      return false
++    }
++
++    keptPlayer = closedPlayer
++    return true
++  }
++
+   static func zoomCurrentAsset(zoom: Double, centerX: Double, centerY: Double) {
+     guard let fittedAssetSize else {
+       return
+@@ -162,6 +175,7 @@ enum ExternalDisplay {
+ 
+     formerVideoView?.removeFromSuperview()
+     formerVideoView = videoView
++    keptPlayer?.isMuted = true
+     videoView = newVideoView
+     videoPagePhotoKey = pagePhotoKeys[1]
+     videoReadinessObservation = newVideoView.playerLayer.observe(
+@@ -193,6 +207,8 @@ enum ExternalDisplay {
+   private static func removeFormerVideoView() {
+     formerVideoView?.removeFromSuperview()
+     formerVideoView = nil
++    keptPlayer?.pause()
++    keptPlayer = nil
+   }
+ 
+   private static func replaceMirrorWithContent() {
+diff --git a/mobile/pubspec.lock b/mobile/pubspec.lock
+index a04d1ab0c..6385e5099 100644
+--- a/mobile/pubspec.lock
++++ b/mobile/pubspec.lock
+@@ -1151,8 +1151,8 @@ packages:
+     dependency: "direct main"
+     description:
+       path: "."
+-      ref: 8691fb5fd6337f568e82c54137b38c201a04ff8e
+-      resolved-ref: 8691fb5fd6337f568e82c54137b38c201a04ff8e
++      ref: 08f0decb863b931fa461d9fcd52460d5f44caa0c
++      resolved-ref: 08f0decb863b931fa461d9fcd52460d5f44caa0c
+       url: "https://github.com/sifferman/native_video_player"
+     source: git
+     version: "1.3.1"
+diff --git a/mobile/pubspec.yaml b/mobile/pubspec.yaml
+index da6dcf1c2..95b04899e 100644
+--- a/mobile/pubspec.yaml
++++ b/mobile/pubspec.yaml
+@@ -49,7 +49,7 @@ dependencies:
+   native_video_player:
+     git:
+       url: https://github.com/sifferman/native_video_player
+-      ref: '8691fb5fd6337f568e82c54137b38c201a04ff8e'
++      ref: '08f0decb863b931fa461d9fcd52460d5f44caa0c'
+   network_info_plus: ^6.1.4
+   octo_image: ^2.1.0
+   openapi:

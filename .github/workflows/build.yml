@@ -1,0 +1,106 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      immich_ref:
+        description: Immich release tag to build
+        required: true
+        default: v4.0.1
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Immich with AirPlay patches
+    runs-on: xcode-27
+    timeout-minutes: 120
+
+    steps:
+      - name: Select Xcode 27.1
+        run: sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+
+      - name: Checkout Immich
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: immich-app/immich
+          ref: ${{ inputs.immich_ref }}
+          persist-credentials: false
+
+      - name: Checkout patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .airplay-build
+          persist-credentials: false
+
+      - name: Apply patches
+        run: |
+          # The shallow checkout lacks the blobs the patches were made against, which a 3-way merge onto a newer tag needs.
+          git fetch --quiet --depth 1 origin "refs/tags/$(cat .airplay-build/patches/BASE):refs/tags/patch-base"
+          git config user.name build
+          git config user.email build@localhost
+          # pubspec.lock has CRLF line endings, which git am strips by default.
+          git am --3way --keep-cr .airplay-build/patches/*.patch
+
+      - name: Setup Mise
+        uses: immich-app/devtools/actions/use-mise@e92a4508ccceb1df90266909c3d6a11346af1ca3 # use-mise-action-v3.2.5
+        with:
+          github_token: ${{ github.token }}
+          working_directory: ./mobile
+
+      - name: Install Ruby gems
+        working-directory: ./mobile/ios
+        run: bundle install
+
+      - name: Install dependencies
+        run: mise //mobile:install:ci
+
+      - name: Perform codegen
+        run: mise //mobile:codegen
+
+      - name: Use a bundle identifier separate from the App Store app
+        working-directory: ./mobile/ios
+        run: |
+          cat > Signing.local.xcconfig <<'EOF'
+          IMMICH_BUNDLE_ID_PROD = app.immich.airplay
+          IMMICH_GROUP_ID = group.app.immich.airplay
+          EOF
+
+      - name: Resolve iOS Swift Packages
+        working-directory: ./mobile
+        run: flutter build ios --config-only --no-codesign
+
+      - name: Build unsigned app
+        working-directory: ./mobile/ios
+        run: |
+          xcodebuild \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            archive
+
+      - name: Package IPA
+        run: |
+          app="$RUNNER_TEMP/Runner.xcarchive/Products/Applications/Runner.app"
+          # The share and widget extensions need the App Group, which a free Apple ID cannot sign.
+          rm -rf "$app/PlugIns"
+          plutil -replace CFBundleDisplayName -string "Immich AirPlay" "$app/Info.plist"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/Runner.app"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$RUNNER_TEMP/Immich-AirPlay.ipa" Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Immich-AirPlay-${{ inputs.immich_ref }}
+          path: ${{ runner.temp }}/Immich-AirPlay.ipa
+          if-no-files-found: error
